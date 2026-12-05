@@ -98,6 +98,8 @@
         <h2>Produk &amp; Stok</h2>
         <div class="aksi">
           <button class="tombol" id="btnKategori">Kategori</button>
+          <button class="tombol" id="btnImporMassal">Impor massal</button>
+          <button class="tombol" id="btnScanProduk" aria-label="Tambah produk dengan scan barcode"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 9v6M11 9v6M15 9v6"/></svg>Scan</button>
           <button class="tombol utama" id="btnTambahProduk">+ Produk</button>
         </div>
       </header>
@@ -163,11 +165,12 @@
           <button class="tombol" id="btnBackup">Backup JSON</button>
           <label class="tombol">Pulihkan JSON<input type="file" id="fileBackup" accept=".json,application/json" hidden></label>
           <button class="tombol" id="btnEksporProduk">Ekspor produk CSV</button>
-          <label class="tombol">Impor produk CSV<input type="file" id="fileCsv" accept=".csv,text/csv" hidden></label>
+          <button class="tombol" id="btnTemplate">Template impor</button>
+          <label class="tombol">Impor produk CSV<input type="file" id="fileCsv" accept=".csv,.txt,text/csv" hidden></label>
           <button class="tombol" id="btnContoh">Isi data contoh</button>
           <button class="tombol bahaya" id="btnReset">Hapus semua data</button>
         </div>
-        <p class="redup kecil">Format CSV produk: nama,kategori,stok,varian,barcode (varian ditulis <code>Reguler:15000|Large:20000</code>; kolom barcode boleh kosong atau tidak ada). Semua data tersimpan di perangkat ini saja (offline).</p>
+        <p class="redup kecil">Format CSV produk: barcode;nama;kategori;stok;varian;harga, satu baris per varian (pakai Template impor). Format lama nama,kategori,stok,varian,barcode juga masih dibaca. Semua data tersimpan di perangkat ini saja (offline).</p>
       </div>
     </section>
   </main>

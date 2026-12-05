@@ -277,8 +277,17 @@
     a.download = nama; document.body.appendChild(a); a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
-  function csvSel(v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
-  function parseCSV(teks) {
+  function csvSel(v, sep) { v = String(v == null ? '' : v); sep = sep || ','; return (v.indexOf(sep) > -1 || /["\n\r]/.test(v)) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+  // Excel berbahasa Indonesia menyimpan CSV dengan titik koma; pemisah dikenali otomatis.
+  function deteksiPemisah(teks) {
+    var baris = teks.split(/\r?\n/).filter(function (l) { return l.trim() && !/^sep=.$/i.test(l.trim()); })[0] || '';
+    var n = { ',': 0, ';': 0, '\t': 0 }, kutip = false;
+    for (var i = 0; i < baris.length; i++) { var c = baris[i]; if (c === '"') kutip = !kutip; else if (!kutip && n[c] !== undefined) n[c]++; }
+    if (n[';'] > n[','] && n[';'] >= n['\t']) return ';';
+    return n['\t'] > n[','] ? '\t' : ',';
+  }
+  function parseCSV(teks, sep) {
+    sep = sep || ',';
     var baris = [], sel = '', row = [], kutip = false;
     for (var i = 0; i < teks.length; i++) {
       var c = teks[i];
@@ -286,7 +295,7 @@
         if (c === '"' && teks[i + 1] === '"') { sel += '"'; i++; }
         else if (c === '"') kutip = false; else sel += c;
       } else if (c === '"') kutip = true;
-      else if (c === ',') { row.push(sel); sel = ''; }
+      else if (c === sep) { row.push(sel); sel = ''; }
       else if (c === '\n' || c === '\r') { if (c === '\r' && teks[i + 1] === '\n') i++; row.push(sel); baris.push(row); row = []; sel = ''; }
       else sel += c;
     }
@@ -691,32 +700,164 @@
     }).join('');
   }
 
+  // ---------- Impor & ekspor produk (CSV) ----------
+  // Satu baris = satu varian. Baris dengan barcode (atau nama) yang sama digabung jadi satu produk.
+  var KOLOM_IMPOR = ['barcode', 'nama', 'kategori', 'stok', 'varian', 'harga'];
+  var PEMISAH_BERKAS = ';';
+  function tulisCSV(rows) { return '\uFEFF' + rows.map(function (r) { return r.map(function (c) { return csvSel(c, PEMISAH_BERKAS); }).join(PEMISAH_BERKAS); }).join('\r\n'); }
   function eksporProdukCSV() {
-    var rows = [['nama', 'kategori', 'stok', 'varian', 'barcode']].concat(D.produk.map(function (p) { return [p.nama, p.kategori, p.stok, p.varian.map(function (v) { return v.nama + ':' + v.harga; }).join('|'), p.barcode || '']; }));
-    unduh('produk.csv', '﻿' + rows.map(function (r) { return r.map(csvSel).join(','); }).join('\n'), 'text/csv');
+    var rows = [KOLOM_IMPOR];
+    D.produk.forEach(function (p) { p.varian.forEach(function (v, i) { rows.push([p.barcode || '', p.nama, p.kategori, i === 0 ? p.stok : '', v.nama, v.harga]); }); });
+    unduh('produk.csv', tulisCSV(rows), 'text/csv;charset=utf-8');
   }
-  function imporProdukCSV(teks) {
-    var rows = parseCSV(teks.replace(/^﻿/, ''));
-    if (rows.length && /nama/i.test(rows[0][0])) rows.shift();
-    var n = 0, lewat = 0;
-    rows.forEach(function (r) {
-      var nama = (r[0] || '').trim(); if (!nama) return;
-      var kat = (r[1] || 'Umum').trim();
-      if (D.kategori.indexOf(kat) < 0) D.kategori.push(kat);
-      var varian = (r[3] || 'Reguler:0').split('|').map(function (s) { var a = s.split(':'); return { nama: (a[0] || 'Reguler').trim(), harga: Math.max(0, parseInt(a[1], 10) || 0) }; });
-      var ada = D.produk.find(function (p) { return p.nama.toLowerCase() === nama.toLowerCase(); });
-      var data = { nama: nama, kategori: kat, stok: Math.max(0, parseInt(r[2], 10) || 0), varian: varian };
-      var kode = normKode(r[4]);
-      if (kode) { if (cariByBarcode(kode, ada ? ada.id : null)) lewat++; else data.barcode = kode; }
-      if (ada) Object.assign(ada, data); else D.produk.push(Object.assign({ id: uid(), barcode: '' }, data));
-      n++;
+  function unduhTemplate() {
+    var rows = [KOLOM_IMPOR,
+      ['2000000000015', '(contoh) Paracetamol 500 mg', 'Demam & Nyeri', 120, 'Strip 10 tablet', 4000],
+      ['2000000000015', '(contoh) Paracetamol 500 mg', 'Demam & Nyeri', '', 'Box 10 strip', 35000],
+      ['', '(contoh) Plester Luka', 'Obat Luar & Luka', 200, 'Satuan', 1000]];
+    unduh('template-produk.csv', tulisCSV(rows), 'text/csv;charset=utf-8');
+  }
+  var ALIAS_KOLOM = { barcode: ['barcode', 'kode', 'kode barcode', 'kode produk', 'sku'], nama: ['nama', 'nama produk', 'produk', 'nama obat'], kategori: ['kategori', 'jenis'], stok: ['stok', 'jumlah'], varian: ['varian', 'satuan', 'ukuran', 'kemasan'], harga: ['harga', 'harga jual'] };
+  function petaKolom(header) {
+    var peta = {}, h = header.map(function (x) { return String(x).trim().toLowerCase(); });
+    Object.keys(ALIAS_KOLOM).forEach(function (k) { for (var i = 0; i < h.length; i++) if (ALIAS_KOLOM[k].indexOf(h[i]) > -1) { peta[k] = i; break; } });
+    return peta;
+  }
+  function parseAngka(s) {
+    s = String(s == null ? '' : s).replace(/rp\.?/ig, '').replace(/\s/g, '');
+    if (!s) return NaN;
+    if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)) s = s.replace(/\./g, '').replace(',', '.');
+    else if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) s = s.replace(/,/g, '');
+    else if (/^\d+,\d+$/.test(s)) s = s.replace(',', '.');
+    return /^\d+(\.\d+)?$/.test(s) ? Math.round(parseFloat(s)) : NaN;
+  }
+  function bersihBarcode(s) { return String(s == null ? '' : s).trim().replace(/^="?|"$/g, '').replace(/^'/, '').replace(/\s+/g, ''); }
+  // Membaca berkas dan memeriksanya tanpa mengubah data. Hasilnya dipakai untuk pratinjau.
+  function analisisImpor(teks) {
+    teks = teks.replace(/^\uFEFF/, '').replace(/^sep=.\r?\n/i, '');
+    var rows = parseCSV(teks, deteksiPemisah(teks));
+    var hasil = { grup: [], error: [], contoh: 0, baru: 0, ubah: 0, kategoriBaru: [] };
+    function tolak(b, pesan) { hasil.error.push({ baris: b, pesan: pesan }); }
+    if (!rows.length) { tolak(0, 'Berkas kosong'); return hasil; }
+    var peta = petaKolom(rows[0]), adaHeader = peta.nama !== undefined || peta.harga !== undefined || peta.barcode !== undefined;
+    var lama = peta.harga === undefined;   // format lama: nama,kategori,stok,varian(Nama:harga|...),barcode
+    var idx = lama ? { nama: peta.nama != null ? peta.nama : 0, kategori: peta.kategori != null ? peta.kategori : 1, stok: peta.stok != null ? peta.stok : 2, varian: peta.varian != null ? peta.varian : 3, barcode: peta.barcode != null ? peta.barcode : 4 } : peta;
+    var awal = adaHeader ? 1 : 0, byKode = {}, byNama = {};
+    if (!lama && idx.nama === undefined) { tolak(1, 'Kolom "nama" tidak ditemukan. Pakai template dari tombol Unduh template.'); return hasil; }
+    for (var i = awal; i < rows.length; i++) {
+      var r = rows[i], b = i + 1;
+      var sel = function (k) { return idx[k] === undefined ? '' : (r[idx[k]] == null ? '' : r[idx[k]]); };
+      var nama = String(sel('nama')).trim();
+      if (!nama) { tolak(b, 'Nama produk kosong'); continue; }
+      if (/^\(contoh\)/i.test(nama)) { hasil.contoh++; continue; }
+      var kode = bersihBarcode(sel('barcode'));
+      if (/^\d(\.\d+)?e[+-]?\d+$/i.test(kode)) { tolak(b, nama + ': barcode berubah jadi "' + kode + '" (format ilmiah Excel). Ubah kolom barcode ke format Teks lalu isi ulang'); continue; }
+      var kat = String(sel('kategori')).trim() || 'Umum';
+      var stokTeks = String(sel('stok')).trim(), stok = null;
+      if (stokTeks !== '') { stok = parseAngka(stokTeks); if (isNaN(stok)) { tolak(b, nama + ': stok "' + stokTeks + '" bukan angka'); continue; } }
+      var vb;
+      if (!lama) {
+        var hg = parseAngka(sel('harga'));
+        if (isNaN(hg)) { tolak(b, nama + ': harga kosong atau bukan angka'); continue; }
+        vb = [{ nama: String(sel('varian')).trim() || 'Satuan', harga: hg }];
+      } else {
+        vb = (String(sel('varian')).trim() || 'Reguler:0').split('|').map(function (x) { var a = x.split(':'); return { nama: (a[0] || '').trim() || 'Reguler', harga: parseAngka(a[1] === undefined ? 0 : a[1]) }; });
+        if (vb.some(function (v) { return isNaN(v.harga); })) { tolak(b, nama + ': harga varian bukan angka'); continue; }
+      }
+      var g = kode ? byKode[kode] : null;
+      if (g && g.nama.toLowerCase() !== nama.toLowerCase()) { tolak(b, 'Barcode ' + kode + ' sudah dipakai "' + g.nama + '" di berkas ini'); continue; }
+      if (!g) {
+        g = byNama[nama.toLowerCase()];
+        if (g && kode && g.barcode && g.barcode !== kode) { tolak(b, '"' + nama + '" muncul dengan dua barcode berbeda'); continue; }
+      }
+      if (!g) { g = { nama: nama, kategori: kat, barcode: '', stok: null, varian: [], baris: b }; hasil.grup.push(g); byNama[nama.toLowerCase()] = g; }
+      if (kode && !g.barcode) { g.barcode = kode; byKode[kode] = g; }
+      if (stok !== null && g.stok === null) g.stok = stok;
+      vb.forEach(function (v) {
+        if (g.varian.some(function (x) { return x.nama.toLowerCase() === v.nama.toLowerCase(); })) tolak(b, nama + ': varian "' + v.nama + '" ganda');
+        else g.varian.push(v);
+      });
+    }
+    hasil.grup = hasil.grup.filter(function (g) {
+      var adaKode = g.barcode ? cariByBarcode(g.barcode) : null;
+      var adaNama = D.produk.find(function (p) { return p.nama.toLowerCase() === g.nama.toLowerCase(); }) || null;
+      if (adaKode && adaNama && adaKode.id !== adaNama.id) { tolak(g.baris, 'Barcode ' + g.barcode + ' dipakai "' + adaKode.nama + '", sedangkan nama "' + g.nama + '" cocok dengan produk lain'); return false; }
+      var ada = adaKode || adaNama;
+      if (ada && g.barcode && ada.barcode && normKode(ada.barcode) !== g.barcode) { tolak(g.baris, '"' + g.nama + '" sudah ada dengan barcode berbeda (' + ada.barcode + ')'); return false; }
+      g.ada = ada;
+      if (ada) hasil.ubah++; else hasil.baru++;
+      if (D.kategori.indexOf(g.kategori) < 0 && hasil.kategoriBaru.indexOf(g.kategori) < 0) hasil.kategoriBaru.push(g.kategori);
+      return true;
     });
-    imporProdukCSV.lewat = lewat;
-    simpan(); return n;
+    hasil.error.sort(function (a, b) { return a.baris - b.baris; });
+    return hasil;
+  }
+  function terapkanImpor(hasil, tambahStok) {
+    hasil.kategoriBaru.forEach(function (k) { if (D.kategori.indexOf(k) < 0) D.kategori.push(k); });
+    hasil.grup.forEach(function (g) {
+      var p = g.ada;
+      if (p) {
+        p.kategori = g.kategori; p.varian = g.varian;
+        if (g.barcode) p.barcode = g.barcode;
+        if (g.stok !== null) p.stok = tambahStok ? p.stok + g.stok : g.stok;
+      } else D.produk.push({ id: uid(), nama: g.nama, kategori: g.kategori, stok: g.stok || 0, barcode: g.barcode, foto: '', varian: g.varian });
+    });
+    simpan();
+  }
+  function pratinjauImpor(teks) {
+    var h = analisisImpor(teks), total = h.grup.length;
+    var contoh = h.grup.slice(0, 6).map(function (g) {
+      return '<li><b>' + esc(g.nama) + '</b> <span class="redup kecil">' + (g.ada ? 'diperbarui' : 'baru') + ' · ' + g.varian.length + ' varian' + (g.barcode ? ' · ' + esc(g.barcode) : '') + '</span></li>';
+    }).join('') + (total > 6 ? '<li class="redup kecil">…dan ' + (total - 6) + ' produk lain</li>' : '');
+    var err = h.error.slice(0, 8).map(function (e) { return '<li>' + (e.baris ? 'Baris ' + e.baris + ': ' : '') + esc(e.pesan) + '</li>'; }).join('') + (h.error.length > 8 ? '<li>…dan ' + (h.error.length - 8) + ' masalah lain</li>' : '');
+    dialog('<h3>Pratinjau impor produk</h3><div class="impor-ringkas"><span class="lencana">Baru ' + h.baru + '</span><span class="lencana">Diperbarui ' + h.ubah + '</span>' +
+      (h.error.length ? '<span class="lencana merah">Bermasalah ' + h.error.length + '</span>' : '') + (h.contoh ? '<span class="lencana">Contoh dilewati ' + h.contoh + '</span>' : '') + (h.kategoriBaru.length ? '<span class="lencana">Kategori baru ' + h.kategoriBaru.length + '</span>' : '') + '</div>' +
+      (total ? '<ul class="impor-daftar">' + contoh + '</ul>' : '<p class="redup">Tidak ada produk yang bisa diimpor.</p>') +
+      (err ? '<p class="kecil"><b>Perlu dicek (baris ini dilewati):</b></p><ul class="impor-error">' + err + '</ul>' : '') +
+      (h.ubah ? '<p class="redup kecil">Produk yang sudah ada: kategori, varian, dan harga diganti sesuai berkas.</p><label class="impor-centang"><input type="checkbox" id="iTambah"> Tambahkan stok dari berkas ke stok yang ada (bukan mengganti)</label>' : '') +
+      '<div class="dlg-aksi"><button class="tombol" value="batal">Batal</button><button class="tombol utama" type="button" id="iTerapkan"' + (total ? '' : ' disabled') + '>Impor ' + total + ' produk</button></div>', function (f) {
+        $('#iTerapkan', f).onclick = function () {
+          var cb = $('#iTambah', f);
+          terapkanImpor(h, !!(cb && cb.checked)); tutupDialog(); renderKelola(); toast(total + ' produk diimpor');
+        };
+      });
+  }
+  function dialogImporMassal() {
+    dialog('<h3>Impor produk massal</h3><ol class="impor-langkah"><li>Unduh template, lalu isi di Excel atau Google Sheets.</li><li>Satu baris = satu varian. Produk dengan beberapa varian (misalnya Strip dan Box) ditulis di beberapa baris dengan barcode yang sama. Stok cukup diisi di baris pertama.</li><li>Simpan sebagai CSV, lalu pilih berkas di bawah. Kamu akan melihat pratinjau sebelum data masuk.</li></ol>' +
+      '<p class="redup kecil">Tips Excel: ubah kolom barcode ke format Teks sebelum mengisi, supaya kode panjang tidak berubah menjadi 2E+12. Baris yang diawali "(contoh)" otomatis dilewati.</p>' +
+      '<div class="dlg-aksi"><button class="tombol" value="batal">Tutup</button><button class="tombol" type="button" id="iTemplate">Unduh template</button><label class="tombol utama">Pilih berkas CSV<input type="file" id="iBerkas" accept=".csv,.txt,text/csv" hidden></label></div>', function (f) {
+        $('#iTemplate', f).onclick = unduhTemplate;
+        $('#iBerkas', f).onchange = function () { bacaFile(this, pratinjauImpor); };
+      });
+  }
+  // Tambah produk lewat scan: barcode baru membuka form, barcode lama menawarkan ubah atau tambah stok.
+  function scanProduk(kode) {
+    kode = normKode(kode); if (!kode) return;
+    var p = cariByBarcode(kode);
+    if (!p) { toast('Barcode baru, lengkapi data produk'); return formProduk(null, kode); }
+    dialog('<h3>Produk sudah terdaftar</h3><p><b>' + esc(p.nama) + '</b><br><span class="redup kecil">' + esc(p.kategori) + ' · stok ' + p.stok + ' · <span class="kode-barcode">' + esc(p.barcode) + '</span></span></p>' +
+      '<label class="form-label">Tambah stok<input id="sTambah" type="number" min="1" value="1" inputmode="numeric"></label>' +
+      '<div class="dlg-aksi"><button class="tombol" value="batal">Tutup</button><button class="tombol" type="button" id="sUbah">Ubah produk</button><button class="tombol utama" type="button" id="sStok">Tambah stok</button></div>', function (f) {
+        function tambah() {
+          var n = parseInt($('#sTambah', f).value, 10);
+          if (!(n > 0)) return toast('Isi jumlah stok');
+          p.stok += n; simpan(); renderKelola(); tutupDialog(); toast('Stok ' + p.nama + ' jadi ' + p.stok);
+        }
+        $('#sUbah', f).onclick = function () { formProduk(p); };
+        $('#sStok', f).onclick = tambah;
+        $('#sTambah', f).onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); tambah(); } };
+        $('#sTambah', f).select();
+      });
   }
   function bacaFile(input, cb) {
     var file = input.files[0]; if (!file) return;
-    var r = new FileReader(); r.onload = function () { cb(String(r.result)); input.value = ''; }; r.readAsText(file);
+    var r = new FileReader();
+    r.onload = function () {
+      var teks;
+      try { teks = new TextDecoder('utf-8', { fatal: true }).decode(r.result); } catch (e) { teks = new TextDecoder('windows-1252').decode(r.result); }
+      input.value = ''; cb(teks);
+    };
+    r.readAsArrayBuffer(file);
   }
 
   // ---------- Event ----------
@@ -743,14 +884,15 @@
     // Scanner tanpa fokus ke kolom mana pun: tangkap ketikan cepat yang diakhiri Enter.
     var bufKode = '', waktuKode = 0;
     document.addEventListener('keydown', function (e) {
-      if (!pengguna || !$('#hal-kasir').classList.contains('aktif') || $('#dlg').open || $('#dlgScan').open) return;
+      var hal = $('#hal-kasir').classList.contains('aktif') ? 'kasir' : ($('#hal-produk').classList.contains('aktif') && isAdmin() ? 'produk' : '');
+      if (!pengguna || !hal || $('#dlg').open || $('#dlgScan').open) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       var t = e.target, tag = t && t.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
       var kini = Date.now();
       if (kini - waktuKode > 100) bufKode = '';
       waktuKode = kini;
-      if (e.key === 'Enter') { var k = bufKode; bufKode = ''; if (k.length >= 4) { e.preventDefault(); prosesBarcode(k); } return; }
+      if (e.key === 'Enter') { var k = bufKode; bufKode = ''; if (k.length >= 4) { e.preventDefault(); (hal === 'kasir' ? prosesBarcode : scanProduk)(k); } return; }
       if (e.key.length === 1) bufKode += e.key;
     });
     $('#chipKategori').onclick = function (e) { var c = e.target.closest('.chip'); if (c) { katAktif = c.dataset.k; renderPOS(); } };
@@ -773,6 +915,14 @@
 
     $('#cariKelola').oninput = renderKelola;
     $('#btnTambahProduk').onclick = function () { formProduk(null); };
+    $('#btnImporMassal').onclick = dialogImporMassal;
+    $('#btnScanProduk').onclick = function () { bukaKamera(scanProduk); };
+    $('#cariKelola').onkeydown = function (e) {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      var v = normKode(this.value); if (!v) return;
+      if (cariByBarcode(v) || /^\d{6,}$/.test(v)) { this.value = ''; renderKelola(); scanProduk(v); }
+    };
     $('#btnKategori').onclick = formKategori;
     $('#tabelProduk').onclick = function (e) {
       var ed = e.target.closest('[data-edit]'), st = e.target.closest('[data-stok]');
@@ -816,7 +966,8 @@
       });
     };
     $('#btnEksporProduk').onclick = eksporProdukCSV;
-    $('#fileCsv').onchange = function () { bacaFile(this, function (t) { var n = imporProdukCSV(t); toast(n + ' produk diimpor' + (imporProdukCSV.lewat ? ' · ' + imporProdukCSV.lewat + ' barcode ganda dilewati' : '')); }); };
+    $('#fileCsv').onchange = function () { bacaFile(this, pratinjauImpor); };
+    $('#btnTemplate').onclick = unduhTemplate;
     $('#btnContoh').onclick = function () { if (confirm('Ganti data dengan data contoh?')) { D = dataContoh(); simpan(); tampilMasuk(); } };
     $('#btnReset').onclick = function () { if (confirm('Yakin hapus SEMUA data? Backup dulu ya.')) { D = dataKosong(); simpan(); toast('Data dikosongkan. PIN admin: 1234'); tampilMasuk(); } };
   }
@@ -830,5 +981,5 @@
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(function () {});
 
   // untuk pengujian
-  window.__kasir = { hitung: hitung, ringkasan: ringkasan, parseCSV: parseCSV, imporProdukCSV: imporProdukCSV, data: function () { return D; }, tema: terapkanTema, keranjang: function () { return keranjang; }, tambah: tambahKeKeranjang, selesaikan: selesaikan, barcode: prosesBarcode, cariByBarcode: cariByBarcode };
+  window.__kasir = { hitung: hitung, ringkasan: ringkasan, parseCSV: parseCSV, analisisImpor: analisisImpor, terapkanImpor: terapkanImpor, scanProduk: scanProduk, parseAngka: parseAngka, data: function () { return D; }, tema: terapkanTema, keranjang: function () { return keranjang; }, tambah: tambahKeKeranjang, selesaikan: selesaikan, barcode: prosesBarcode, cariByBarcode: cariByBarcode };
 })();

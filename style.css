@@ -441,3 +441,13 @@ html.mode-pilih [data-pilih-hover]{outline:2px solid #f43f5e!important;outline-o
 .scan-pandang video{width:100%;height:100%;object-fit:cover;display:block}
 .scan-bingkai{position:absolute;inset:24% 10%;border:3px solid var(--aksen);border-radius:12px;box-shadow:0 0 0 999px rgba(0,0,0,.35);pointer-events:none}
 @media (max-width:760px){.cari-baris{max-width:none;flex-basis:100%}}
+
+/* ===== impor massal ===== */
+.impor-ringkas{display:flex;flex-wrap:wrap;gap:8px}
+.impor-daftar,.impor-error,.impor-langkah{margin:0;padding-left:20px;font-size:14px;line-height:1.5}
+.impor-daftar{list-style:none;padding-left:0;display:grid;gap:4px;max-height:200px;overflow:auto}
+.impor-error{max-height:160px;overflow:auto;color:var(--bahaya-teks)}
+.impor-langkah{display:grid;gap:6px}
+.impor-centang{display:flex;gap:8px;align-items:flex-start;font-size:14px}
+.impor-centang input{margin-top:3px}
+#btnScanProduk svg{width:18px;height:18px;margin-right:6px;vertical-align:-3px}
